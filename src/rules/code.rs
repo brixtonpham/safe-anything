@@ -228,7 +228,7 @@ pub static RULES: &[Rule] = &[
         js,
         r"\.(?:inner|outer)HTML\s*\+?=[^=]",
         Some(
-            r#"^\.(?:inner|outer)HTML\s*\+?=\s*(?:(?:''|""|``|'(?:\\.|[^'\\$+])*'|"(?:\\.|[^"\\$+])*"|`(?:\\.|[^`\\$]|\$+(?:\\.|[^`${\\]))*\$*`)\s*(?:;|$|//)|(?:[^;/'"`]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/[^/*])*(?:(?:\b|_)(?i:purify|sanitize)|(?i:dompurify)))"#,
+            r#"^\.(?:inner|outer)HTML\s*\+?=\s*(?:(?:''|""|``|'(?:\\.|[^'\\$+])*'|"(?:\\.|[^"\\$+])*"|`(?:\\.|[^`\\$]|\$+(?:\\.|[^`${\\]))*\$*`)|(?:await\s+)?(?:[A-Za-z_$][\w$]*\.)*(?:[A-Za-z0-9_$]*_)?(?i:purify|sanitize|dompurify)[\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\s*\((?:[^()'"`]|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\((?:[^()'"`]|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)*\))*\))?)\s*(?:;|$|//)"#,
         ),
         "HTML is written from a variable; if it holds user input, scripts run in the page (XSS).",
         "Use textContent for text, or sanitize the HTML with a library such as DOMPurify first."
@@ -1295,6 +1295,9 @@ mod tests {
             "el.innerHTML = `\n  <p>${name}</p>\n`;",
             r#"sanitizedEl.innerHTML = userHtml;"#,
             r#"el.innerHTML = unsanitizedHtml;"#,
+            r#"el.innerHTML = notDOMPurify;"#,
+            r#"el.innerHTML = userHtml + sanitize(other);"#,
+            r#"el.innerHTML = sanitize(other) + userHtml;"#,
             r#"el.innerHTML = userHtml; // TODO: sanitize"#,
             r#"el.innerHTML = userHtml // TODO: sanitize"#,
             r#"el.innerHTML = userHtml /* sanitize */"#,
