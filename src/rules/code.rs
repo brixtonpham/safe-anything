@@ -228,7 +228,7 @@ pub static RULES: &[Rule] = &[
         js,
         r"\.(?:inner|outer)HTML\s*\+?=[^=]",
         Some(
-            r#"(?:inner|outer)HTML\s*\+?=\s*(?:''|""|``|'[^'$+]*'\s*;?\s*$|"[^"$+]*"\s*;?\s*$|`[^`$]*(?:\$+[^`${][^`$]*)*\$*`\s*;?\s*(?://.*)?$|(?:[^;/]|/[^/*])*(?:(?:\b|_)(?i:purify|sanitize)|(?i:dompurify)))"#,
+            r#"^\.(?:inner|outer)HTML\s*\+?=\s*(?:(?:''|""|``|'[^'$+]*'|"[^"$+]*"|`[^`$]*(?:\$+[^`${][^`$]*)*\$*`)\s*(?:;|$|//)|(?:[^;/'"`]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/[^/*])*(?:(?:\b|_)(?i:purify|sanitize)|(?i:dompurify)))"#,
         ),
         "HTML is written from a variable; if it holds user input, scripts run in the page (XSS).",
         "Use textContent for text, or sanitize the HTML with a library such as DOMPurify first."
@@ -1298,6 +1298,11 @@ mod tests {
             r#"el.innerHTML = userHtml; // TODO: sanitize"#,
             r#"el.innerHTML = userHtml // TODO: sanitize"#,
             r#"el.innerHTML = userHtml /* sanitize */"#,
+            r#"el.innerHTML = userHtml + "sanitize";"#,
+            r#"el.innerHTML = userHtml + 'purify';"#,
+            r#"el.innerHTML = userHtml + `sanitize`;"#,
+            r#"a.innerHTML = userHtml; b.innerHTML = sanitize(other);"#,
+            r#"b.innerHTML = sanitize(other); a.innerHTML = userHtml;"#,
         ] {
             assert!(xss(s), "expected code.xss-inner-html for: {s}");
         }
@@ -1306,6 +1311,7 @@ mod tests {
             r#"el.innerHTML = "";"#,
             r#"el.innerHTML = ``;"#,
             r#"el.innerHTML = "<b>static</b>";"#,
+            r#"a.innerHTML = sanitize(x); b.innerHTML = '';"#,
             r#"el.innerHTML = DOMPurify.sanitize(html);"#,
             r#"el.innerHTML = DOMPurify.sanitize("https://example.com");"#,
             r#"el.innerHTML = sanitize(userHtml);"#,
