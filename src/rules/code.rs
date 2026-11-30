@@ -227,7 +227,9 @@ pub static RULES: &[Rule] = &[
         Medium,
         js,
         r"\.(?:inner|outer)HTML\s*\+?=[^=]",
-        Some(r#"(?:inner|outer)HTML\s*\+?=\s*(?:''|""|``|'[^'$+]*'\s*;?\s*$|"[^"$+]*"\s*;?\s*$)"#),
+        Some(
+            r#"(?:inner|outer)HTML\s*\+?=\s*(?:''|""|``|'[^'$+]*'\s*;?\s*$|"[^"$+]*"\s*;?\s*$|`[^`$]*(?:\$+[^`${][^`$]*)*\$*`\s*;?\s*(?://.*)?$|(?:[^;/]|/[^/*])*(?:(?:\b|_)(?i:purify|sanitize)|(?i:dompurify)))"#,
+        ),
         "HTML is written from a variable; if it holds user input, scripts run in the page (XSS).",
         "Use textContent for text, or sanitize the HTML with a library such as DOMPurify first."
     ),
@@ -1270,6 +1272,55 @@ mod tests {
             r##"q = "SELECT id\nFROM users WHERE id = ?""##,
         ] {
             assert!(!sqli(s), "unexpected code.sql-injection for: {s}");
+        }
+    }
+
+    #[test]
+    fn xss_inner_html_skips_sanitizers_and_static_templates() {
+        let f = FileInfo::new("view.js");
+        let xss = |s| {
+            check(&f, s, false)
+                .iter()
+                .any(|x| x.rule == "code.xss-inner-html")
+        };
+        for s in [
+            r#"el.innerHTML = userHtml;"#,
+            r#"el.outerHTML += html;"#,
+            r#"el.innerHTML = `<p>${name}</p>`;"#,
+            r#"el.innerHTML = `<p>$${name}</p>`;"#,
+            r#"el.innerHTML = `${name}`;"#,
+            r#"el.outerHTML += `<li>${item}</li>`;"#,
+            r#"el.innerHTML = `<b>hi</b>` + userHtml;"#,
+            r#"el.innerHTML = `<b>hi</b>` + userHtml; // comment"#,
+            "el.innerHTML = `\n  <p>${name}</p>\n`;",
+            r#"sanitizedEl.innerHTML = userHtml;"#,
+            r#"el.innerHTML = unsanitizedHtml;"#,
+            r#"el.innerHTML = userHtml; // TODO: sanitize"#,
+            r#"el.innerHTML = userHtml // TODO: sanitize"#,
+            r#"el.innerHTML = userHtml /* sanitize */"#,
+        ] {
+            assert!(xss(s), "expected code.xss-inner-html for: {s}");
+        }
+        for s in [
+            r#"el.innerHTML = '';"#,
+            r#"el.innerHTML = "";"#,
+            r#"el.innerHTML = ``;"#,
+            r#"el.innerHTML = "<b>static</b>";"#,
+            r#"el.innerHTML = DOMPurify.sanitize(html);"#,
+            r#"el.innerHTML = DOMPurify.sanitize("https://example.com");"#,
+            r#"el.innerHTML = sanitize(userHtml);"#,
+            r#"el.innerHTML = sanitizeHtml(userHtml);"#,
+            r#"el.innerHTML = html_sanitize(userHtml);"#,
+            r#"el.innerHTML = purify(userHtml);"#,
+            r#"el.outerHTML += DOMPurify.sanitize(item);"#,
+            r#"el.innerHTML = `<div class="row">loading</div>`;"#,
+            r#"el.innerHTML = `<div class="row">loading</div>`"#,
+            r#"el.innerHTML = `<div class="row">loading</div>`; // placeholder"#,
+            r#"el.innerHTML = `<span>$5</span>`;"#,
+            r#"el.innerHTML = `<span>cost: $$</span>`;"#,
+            r#"el.outerHTML += `<hr>`;"#,
+        ] {
+            assert!(!xss(s), "unexpected code.xss-inner-html for: {s}");
         }
     }
 }
