@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Agent: `agent.hidden-unicode` now also detects Variation Selectors Supplement
+  (`U+E0100`–`U+E01EF`) and Arabic Letter Mark (`U+061C`). Standard emoji variation selectors
+  (`U+FE00`–`U+FE0F`) and word joiners (`U+2060`–`U+2064`) stay quiet.
 - Code: Rust files are now checked. `code.command-injection` reports `Command::new("sh")` (also
   `bash` and `cmd`) with `-c` or `/C` on the line, `code.sql-injection` reports `query`,
   `query_as`, `query_scalar`, `execute` and `prepare` called with a `format!` SQL string, and

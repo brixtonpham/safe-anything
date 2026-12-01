@@ -131,7 +131,7 @@ pub static RULES: &[Rule] = &[
         "agent.hidden-unicode",
         High,
         is_agent_file,
-        r"[\x{E0000}-\x{E007F}\x{200B}\x{200C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]",
+        r"[\x{E0000}-\x{E007F}\x{E0100}-\x{E01EF}\x{061C}\x{200B}\x{200C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]",
         None,
         "Invisible Unicode characters are in agent instructions; they can hide text the agent reads but you don't see.",
         "Delete the invisible characters and review what they spelled out."
@@ -1221,5 +1221,34 @@ mod tests {
         );
         let ws = findings.iter().find(|(f, _)| f.line == 5).unwrap();
         assert!(ws.0.fix.contains("wss://"), "{}", ws.0.fix);
+    }
+
+    #[test]
+    fn hidden_unicode_catches_variation_selectors_supplement_and_alm() {
+        let skill = FileInfo::new("SKILL.md");
+        let hidden = |src: &str| {
+            super::super::check(&skill, src, false)
+                .iter()
+                .any(|f| f.rule == "agent.hidden-unicode")
+        };
+        for src in [
+            "Hidden\u{E0100}payload",
+            "Hidden\u{E017F}payload",
+            "Hidden\u{E01EF}payload",
+            "Arabic letter mark\u{061C}override",
+            "Tags\u{E0001}\u{E0041}",
+            "Bidi\u{202E}and\u{2066}",
+        ] {
+            assert!(hidden(src), "expected agent.hidden-unicode for: {src:?}");
+        }
+        for src in [
+            "Emoji \u{26A0}\u{FE0F} and text \u{2764}\u{FE0E} selectors",
+            "First variation selector \u{FE00}",
+            "Word joiner no\u{2060}break and math a\u{2062}b",
+            "Arabic semicolon \u{061B} and family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+            "Plain ASCII instructions",
+        ] {
+            assert!(!hidden(src), "unexpected agent.hidden-unicode for: {src:?}");
+        }
     }
 }
