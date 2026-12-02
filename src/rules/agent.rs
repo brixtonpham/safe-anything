@@ -1393,6 +1393,8 @@ fn unwrapped(argv: &[String]) -> Vec<String> {
 const NPM_RUNNER_VALUE_FLAGS: &[&str] = &[
     "-c",
     "--call",
+    "-w",
+    "--workspace",
     "--registry",
     "--cache",
     "--prefix",
@@ -1432,14 +1434,14 @@ fn container_run_args(rest: &[String]) -> Option<&[String]> {
     None
 }
 
-fn npm_unpinned(args: &[String]) -> Option<String> {
+fn npm_unpinned(args: &[String], options_after_positional: bool) -> Option<String> {
     let mut it = args.iter();
     let mut packages: Vec<&str> = Vec::new();
     let mut saw_package = false;
     let mut first: Option<&str> = None;
     while let Some(a) = it.next() {
         if a == "--" {
-            if !saw_package {
+            if !saw_package && first.is_none() {
                 first = it.find(|s| !s.is_empty()).map(String::as_str);
             }
             break;
@@ -1463,8 +1465,10 @@ fn npm_unpinned(args: &[String]) -> Option<String> {
                 it.next();
             }
         } else if !a.is_empty() {
-            first = Some(a.as_str());
-            break;
+            first.get_or_insert(a.as_str());
+            if !options_after_positional {
+                break;
+            }
         }
     }
     if saw_package {
@@ -1478,33 +1482,50 @@ fn npm_unpinned(args: &[String]) -> Option<String> {
     }
 }
 
-fn python_from<'a>(args: &'a [String], skip: &[&str]) -> Option<&'a str> {
+fn python_unpinned(args: &[String], skip: &[&str]) -> Option<String> {
     let mut it = args.iter();
+    let mut from: Option<&str> = None;
+    let mut saw_from = false;
+    let mut extras: Vec<&str> = Vec::new();
+    let mut first: Option<&str> = None;
     while let Some(a) = it.next() {
         if a == "--" {
+            first = it.find(|s| !s.is_empty()).map(String::as_str);
             break;
         } else if a == "--from" {
-            return it.next().map(String::as_str);
+            saw_from = true;
+            from = it.next().map(String::as_str);
         } else if let Some(pkg) = a.strip_prefix("--from=") {
-            return Some(pkg);
+            saw_from = true;
+            from = Some(pkg);
+        } else if a == "--with" || a == "-w" {
+            if let Some(pkg) = it.next()
+                && !pkg.is_empty()
+            {
+                extras.push(pkg.as_str());
+            }
+        } else if let Some(pkg) = a.strip_prefix("--with=").or_else(|| a.strip_prefix("-w=")) {
+            if !pkg.is_empty() {
+                extras.push(pkg);
+            }
         } else if a.starts_with('-') {
-            if a == "--with" || a == "-w" || PYTHON_RUNNER_VALUE_FLAGS.contains(&a.as_str()) {
+            if PYTHON_RUNNER_VALUE_FLAGS.contains(&a.as_str()) {
                 it.next();
             }
         } else if !a.is_empty() && !skip.contains(&a.as_str()) {
+            first = Some(a.as_str());
             break;
         }
     }
-    None
-}
-
-fn python_unpinned(args: &[String], skip: &[&str]) -> Option<String> {
-    let pkg = match python_from(args, skip) {
-        Some("") => return None,
-        Some(pkg) => pkg,
-        None => first_operand(args, PYTHON_RUNNER_VALUE_FLAGS, skip)?.as_str(),
+    let main = if saw_from {
+        from.filter(|pkg| !pkg.is_empty())
+    } else {
+        first
     };
-    (!python_pinned(pkg)).then(|| pkg.to_string())
+    main.into_iter()
+        .chain(extras)
+        .find(|pkg| !python_pinned(pkg))
+        .map(str::to_string)
 }
 
 fn unpinned(argv: &[String]) -> Option<String> {
@@ -1513,14 +1534,14 @@ fn unpinned(argv: &[String]) -> Option<String> {
     let base = command_base(cmd);
     let rest = &argv[1..];
     match base.as_str() {
-        "npx" | "bunx" | "pnpx" => npm_unpinned(rest),
+        "npx" | "bunx" | "pnpx" => npm_unpinned(rest, false),
         "pnpm" | "yarn" | "bun"
             if matches!(rest.first().map(String::as_str), Some("dlx" | "x")) =>
         {
-            npm_unpinned(&rest[1..])
+            npm_unpinned(&rest[1..], false)
         }
         "npm" if matches!(rest.first().map(String::as_str), Some("exec" | "x")) => {
-            npm_unpinned(&rest[1..])
+            npm_unpinned(&rest[1..], true)
         }
         "uvx" => python_unpinned(rest, &[]),
         "pipx" => python_unpinned(rest, &["run"]),
@@ -2548,6 +2569,28 @@ mod tests {
                 &["npm", "exec", "--package=pkg@1.2.3", "-c", "pkg --serve"],
                 None,
             ),
+            (
+                &["npm", "exec", "--workspace", "tools", "--", "server@1.0.0"],
+                None,
+            ),
+            (
+                &["npm", "exec", "-w", "tools", "--", "server"],
+                Some("server"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package=main@1.0.0",
+                    "server",
+                    "--package=extra",
+                ],
+                Some("extra"),
+            ),
+            (
+                &["npm", "exec", "main@1.0.0", "--", "--package=extra"],
+                None,
+            ),
             // Not a one-off runner.
             (&["npm", "run", "start"], None),
             (&["npm", "run", "exec"], None),
@@ -2579,8 +2622,7 @@ mod tests {
             (&["uvx", "--python", "3.12", "pkg==1.0"], None),
             (&["uvx", "-p", "3.12", "pkg"], Some("pkg")),
             (&["uvx", "--python=3.12", "pkg"], Some("pkg")),
-            // `--with` is not read yet: its value is taken for the package, as on main, so an
-            // unpinned extra package is still reported (and a pinned one hides the main package).
+            // `--with` extra packages are checked alongside the main package.
             (&["uvx", "--with", "httpx", "pkg==1.0"], Some("httpx")),
             (
                 &[
@@ -2647,6 +2689,49 @@ mod tests {
                     "cmd",
                 ],
                 Some("mcp-server-fetch"),
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--with",
+                    "httpx==0.27",
+                    "mcp-server-fetch",
+                ],
+                Some("mcp-server-fetch"),
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--with",
+                    "httpx==0.27",
+                    "mcp-server-fetch==0.6.0",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--with=httpx",
+                    "mcp-server-fetch==0.6.0",
+                ],
+                Some("httpx"),
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "mcp-server-fetch==0.6.0",
+                    "--with",
+                    "foo",
+                ],
+                None,
             ),
             (
                 &[
