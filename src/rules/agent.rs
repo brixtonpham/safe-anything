@@ -1221,6 +1221,10 @@ const PYTHON_RUNNER_VALUE_FLAGS: &[&str] = &[
     "--cache-dir",
     "--config-file",
     "--prerelease",
+    "--resolution",
+    "--index-strategy",
+    "--exclude-newer",
+    "--link-mode",
     "--pip-args",
 ];
 
@@ -2824,6 +2828,28 @@ mod tests {
                     "mcp-server-fetch",
                 ],
                 None,
+            ),
+            (
+                &[
+                    "uvx",
+                    "--resolution",
+                    "lowest",
+                    "--from",
+                    "mcp-server-fetch==0.6.0",
+                    "mcp-server-fetch",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--index-strategy",
+                    "unsafe-best-match",
+                    "mcp-server-fetch",
+                ],
+                Some("mcp-server-fetch"),
             ),
             (
                 &[
