@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Agent: `agent.mcp-unpinned` now also checks `npm exec` / `npm x` (including `--package` / `-p`)
+- Agent: `agent.mcp-unpinned` now also checks `npm exec` / `npm x` (including `--package`)
   and `uv tool run` (including `--from` / `--from=`).
 
 - Code: `code.insecure-cookie` now flags Django and Flask settings that turn cookie protection
