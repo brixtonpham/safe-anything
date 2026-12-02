@@ -1331,8 +1331,8 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 const WRAPPED_COMMANDS: &[&str] = &[
-    "npx", "bunx", "pnpx", "pnpm", "yarn", "bun", "uvx", "pipx", "docker", "podman", "cmd", "env",
-    "sh", "bash", "zsh", "dash", "ksh",
+    "npx", "bunx", "pnpx", "pnpm", "yarn", "bun", "npm", "uvx", "uv", "pipx", "docker", "podman",
+    "cmd", "env", "sh", "bash", "zsh", "dash", "ksh",
 ];
 
 /// The command a server really runs: a one-string command is split into words, and `cmd /c`,
@@ -1388,9 +1388,11 @@ fn unwrapped(argv: &[String]) -> Vec<String> {
     argv
 }
 
-/// Flags of `npx`, `pnpm dlx` and `yarn dlx` whose value is the next argument, so it is not taken
-/// for the package.
+/// Flags of `npx`, `npm exec`, `pnpm dlx` and `yarn dlx` whose value is the next argument, so it is
+/// not taken for the package.
 const NPM_RUNNER_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--call",
     "--registry",
     "--cache",
     "--prefix",
@@ -1430,29 +1432,103 @@ fn container_run_args(rest: &[String]) -> Option<&[String]> {
     None
 }
 
+fn npm_unpinned(args: &[String]) -> Option<String> {
+    let mut it = args.iter();
+    let mut packages: Vec<&str> = Vec::new();
+    let mut saw_package = false;
+    let mut first: Option<&str> = None;
+    while let Some(a) = it.next() {
+        if a == "--" {
+            if !saw_package {
+                first = it.find(|s| !s.is_empty()).map(String::as_str);
+            }
+            break;
+        } else if a == "--package" || a == "-p" {
+            saw_package = true;
+            if let Some(pkg) = it.next()
+                && !pkg.is_empty()
+            {
+                packages.push(pkg.as_str());
+            }
+        } else if let Some(pkg) = a
+            .strip_prefix("--package=")
+            .or_else(|| a.strip_prefix("-p="))
+        {
+            saw_package = true;
+            if !pkg.is_empty() {
+                packages.push(pkg);
+            }
+        } else if a.starts_with('-') {
+            if NPM_RUNNER_VALUE_FLAGS.contains(&a.as_str()) {
+                it.next();
+            }
+        } else if !a.is_empty() {
+            first = Some(a.as_str());
+            break;
+        }
+    }
+    if saw_package {
+        packages
+            .into_iter()
+            .find(|pkg| !npm_pinned(pkg))
+            .map(str::to_string)
+    } else {
+        let pkg = first?;
+        (!npm_pinned(pkg)).then(|| pkg.to_string())
+    }
+}
+
+fn python_from<'a>(args: &'a [String], skip: &[&str]) -> Option<&'a str> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            break;
+        } else if a == "--from" {
+            return it.next().map(String::as_str);
+        } else if let Some(pkg) = a.strip_prefix("--from=") {
+            return Some(pkg);
+        } else if a.starts_with('-') {
+            if a == "--with" || a == "-w" || PYTHON_RUNNER_VALUE_FLAGS.contains(&a.as_str()) {
+                it.next();
+            }
+        } else if !a.is_empty() && !skip.contains(&a.as_str()) {
+            break;
+        }
+    }
+    None
+}
+
+fn python_unpinned(args: &[String], skip: &[&str]) -> Option<String> {
+    let pkg = match python_from(args, skip) {
+        Some("") => return None,
+        Some(pkg) => pkg,
+        None => first_operand(args, PYTHON_RUNNER_VALUE_FLAGS, skip)?.as_str(),
+    };
+    (!python_pinned(pkg)).then(|| pkg.to_string())
+}
+
 fn unpinned(argv: &[String]) -> Option<String> {
     let argv = unwrapped(argv);
     let cmd = argv.first()?;
     let base = command_base(cmd);
     let rest = &argv[1..];
     match base.as_str() {
-        "npx" | "bunx" | "pnpx" => {
-            let pkg = first_operand(rest, NPM_RUNNER_VALUE_FLAGS, &[])?.clone();
-            (!npm_pinned(&pkg)).then_some(pkg)
-        }
+        "npx" | "bunx" | "pnpx" => npm_unpinned(rest),
         "pnpm" | "yarn" | "bun"
-            if rest.first().map(String::as_str) == Some("dlx")
-                || rest.first().map(String::as_str) == Some("x") =>
+            if matches!(rest.first().map(String::as_str), Some("dlx" | "x")) =>
         {
-            let pkg = first_operand(&rest[1..], NPM_RUNNER_VALUE_FLAGS, &[])?.clone();
-            (!npm_pinned(&pkg)).then_some(pkg)
+            npm_unpinned(&rest[1..])
         }
-        "uvx" | "pipx" => {
-            let pkg = match rest.iter().position(|a| a == "--from") {
-                Some(i) => rest.get(i + 1).cloned()?,
-                None => first_operand(rest, PYTHON_RUNNER_VALUE_FLAGS, &["run"])?.clone(),
-            };
-            (!python_pinned(&pkg)).then_some(pkg)
+        "npm" if matches!(rest.first().map(String::as_str), Some("exec" | "x")) => {
+            npm_unpinned(&rest[1..])
+        }
+        "uvx" => python_unpinned(rest, &[]),
+        "pipx" => python_unpinned(rest, &["run"]),
+        "uv" if rest
+            .get(..2)
+            .is_some_and(|s| s[0] == "tool" && s[1] == "run") =>
+        {
+            python_unpinned(&rest[2..], &[])
         }
         "docker" | "podman" => {
             let args = container_run_args(rest)?;
@@ -2334,7 +2410,150 @@ mod tests {
             (&["yarn", "dlx", "pkg"], Some("pkg")),
             (&["bun", "x", "pkg"], Some("pkg")),
             (&["bun", "x", "pkg@1.0.0"], None),
+            (
+                &["npm", "exec", "-y", "@modelcontextprotocol/server-github"],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "-y",
+                    "@modelcontextprotocol/server-github@1.2.3",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--yes",
+                    "--",
+                    "@modelcontextprotocol/server-github",
+                ],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--yes",
+                    "--",
+                    "@modelcontextprotocol/server-github@1.2.3",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package=@modelcontextprotocol/server-github",
+                    "--",
+                    "server-github",
+                ],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package=@modelcontextprotocol/server-github@1.2.3",
+                    "--",
+                    "server-github",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package",
+                    "@modelcontextprotocol/server-github",
+                    "--",
+                    "server-github",
+                ],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package",
+                    "@modelcontextprotocol/server-github@1.2.3",
+                    "--",
+                    "server-github",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "-p",
+                    "@modelcontextprotocol/server-github",
+                    "--",
+                    "server-github",
+                ],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "-p",
+                    "@modelcontextprotocol/server-github@1.2.3",
+                    "--",
+                    "server-github",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "npm",
+                    "exec",
+                    "--package=pkg@1.2.3",
+                    "--package=other",
+                    "--",
+                    "cmd",
+                ],
+                Some("other"),
+            ),
+            (&["npm", "exec", "--package="], None),
+            (&["npm", "exec", "--package"], None),
+            (&["npm", "exec", "--"], None),
+            (&["npm", "exec"], None),
+            (
+                &["npm", "x", "-y", "@modelcontextprotocol/server-github"],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &[
+                    "npm",
+                    "x",
+                    "-y",
+                    "@modelcontextprotocol/server-github@1.2.3",
+                ],
+                None,
+            ),
+            (&["npm.cmd", "exec", "-y", "pkg"], Some("pkg")),
+            (&["npx", "--package=pkg", "cmd"], Some("pkg")),
+            (&["npx", "--package=pkg@1.2.3", "cmd"], None),
+            (&["npx", "-y", "pkg@1.2.3", "-p", "3000"], None),
+            (&["npx", "-y", "pkg@1.2.3", "--package=foo"], None),
+            (
+                &["npm", "exec", "-c", "pkg --serve", "--package=pkg"],
+                Some("pkg"),
+            ),
+            (
+                &["npm", "exec", "--package=pkg@1.2.3", "-c", "pkg --serve"],
+                None,
+            ),
             // Not a one-off runner.
+            (&["npm", "run", "start"], None),
+            (&["npm", "run", "exec"], None),
+            (&["npm", "start"], None),
+            (&["npm", "install", "pkg"], None),
+            (&["npm"], None),
             (&["pnpm", "install", "pkg"], None),
             (&["bun", "run", "server.ts"], None),
             (&["node", "server.js"], None),
@@ -2379,6 +2598,74 @@ mod tests {
             (&["pipx", "run", "pkg==1.0"], None),
             (&["pipx", "run", "--python", "3.12", "pkg==1.0"], None),
             (&["pipx", "run", "--spec", "pkg==1.0", "cmd"], None),
+            (
+                &["uv", "tool", "run", "mcp-server-fetch"],
+                Some("mcp-server-fetch"),
+            ),
+            (&["uv", "tool", "run", "mcp-server-fetch==0.6.0"], None),
+            (&["uv", "tool", "run", "mcp-server-fetch@0.6.0"], None),
+            (
+                &["uv", "tool", "run", "--from", "mcp-server-fetch", "cmd"],
+                Some("mcp-server-fetch"),
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--from",
+                    "mcp-server-fetch==0.6.0",
+                    "cmd",
+                ],
+                None,
+            ),
+            (
+                &["uv", "tool", "run", "--from=mcp-server-fetch", "cmd"],
+                Some("mcp-server-fetch"),
+            ),
+            (
+                &["uv", "tool", "run", "--from=mcp-server-fetch==0.6.0", "cmd"],
+                None,
+            ),
+            (&["uv", "tool", "run", "--python", "3.12", "pkg==1.0"], None),
+            (&["uv", "tool", "run", "-p", "3.12", "pkg"], Some("pkg")),
+            (&["uv", "tool", "run", "--from"], None),
+            (&["uv", "tool", "run", "--from="], None),
+            (&["uv", "tool", "run"], None),
+            (&["uv.exe", "tool", "run", "pkg"], Some("pkg")),
+            (&["uvx", "--from=pkg", "cmd"], Some("pkg")),
+            (&["uvx", "--from=pkg==1.0", "cmd"], None),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "--with",
+                    "httpx==0.27",
+                    "--from",
+                    "mcp-server-fetch",
+                    "cmd",
+                ],
+                Some("mcp-server-fetch"),
+            ),
+            (
+                &[
+                    "uv",
+                    "tool",
+                    "run",
+                    "mcp-server-fetch==0.6.0",
+                    "--from",
+                    "2026-01-01",
+                ],
+                None,
+            ),
+            // Not a one-off runner.
+            (&["uv", "run", "mcp-server-fetch"], None),
+            (&["uv", "tool", "list"], None),
+            (&["uv", "tool", "install", "mcp-server-fetch"], None),
+            (&["uv", "sync"], None),
+            (&["uv", "tool"], None),
+            (&["uv"], None),
         ];
         check_unpinned(cases);
     }
@@ -2680,6 +2967,23 @@ mod tests {
                 Some("acme/mcp"),
             ),
             (&[r"C:\Program Files\nodejs\npx.cmd", "pkg"], Some("pkg")),
+            (
+                &["npm exec -y @modelcontextprotocol/server-github"],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (&["uv tool run mcp-server-fetch"], Some("mcp-server-fetch")),
+            (
+                &[
+                    "bash",
+                    "-c",
+                    "npm exec -y @modelcontextprotocol/server-github",
+                ],
+                Some("@modelcontextprotocol/server-github"),
+            ),
+            (
+                &["sh", "-lc", "uv tool run mcp-server-fetch"],
+                Some("mcp-server-fetch"),
+            ),
         ];
         check_unpinned(cases);
     }
