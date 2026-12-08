@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Code: `code.command-injection` for JVM languages now also flags `ProcessBuilder` and `.command(...)`
+  shell invocations (`"sh"`/`"bash"`/`"cmd.exe"` with `"-c"`/`"/c"`, direct, list-wrapped, or built
+  with `.add(...)`), multi-argument or variable-concatenated `Runtime.getRuntime().exec(...)`, and
+  `Runtime.exec(...)` called through a local `Runtime` variable (part of #317). Non-shell
+  `ProcessBuilder` and static `Runtime.exec(...)` calls stay quiet.
+
 - Agent: `agent.sensitive-file-access` now skips credential paths that appear under a
   forbidding instruction in the same clause (such as `Never read ~/.ssh or ~/.aws/credentials`,
   `Do not access ~/.ssh`, or `Must not touch ~/.ssh/id_rsa`). Positive reads, instructions

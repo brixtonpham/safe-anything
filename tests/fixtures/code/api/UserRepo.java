@@ -11,3 +11,7 @@ c1.setSecure(false);
 Cookie c2 = new Cookie("n", value);
 c2.setSecure(true);
 c2.setHttpOnly(true);
+new ProcessBuilder("sh", "-c", "echo " + host).start();
+new ProcessBuilder("git", "status").start();
+Runtime.getRuntime().exec(args, argsEnv);
+Runtime.getRuntime().exec("git status", argsEnv);

@@ -417,7 +417,11 @@ pub static RULES: &[Rule] = &[
         "code.command-injection",
         High,
         jvm,
-        r#"Runtime\.getRuntime\(\)\.exec\(\s*(?:"[^"]*"\s*\+|[a-z_]\w*\s*\))"#,
+        concat!(
+            r#"Runtime\.getRuntime\(\)(?:\s*;[\s\S]{0,160}?\b[a-z_]\w*)?\.exec\(\s*(?:"(?:[^"\\]|\\.)*"\s*\+|[a-z_]\w*\s*[,)+]|new\s+String\s*\[\s*\]\s*\{\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)")"#,
+            r#"|(?:(?:\bnew\s+)?ProcessBuilder|\.command)\s*\(\s*(?:(?:(?:java\.util\.)?Arrays\.asList|(?:java\.util\.)?List\.of|listOf)\s*\(\s*)?"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)""#,
+            r#"|\b[a-z_]\w*\.add\s*\(\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*\)\s*;?\s*[a-z_]\w*\.add\s*\(\s*"(?:-c|/c|/C)"\s*\)"#,
+        ),
         None,
         CMD_MSG,
         CMD_FIX
@@ -1550,6 +1554,71 @@ mod tests {
             r#"el.outerHTML += `<hr>`;"#,
         ] {
             assert!(!xss(s), "unexpected code.xss-inner-html for: {s}");
+        }
+    }
+
+    #[test]
+    fn jvm_command_injection_catches_process_builder_and_multi_arg_runtime_exec() {
+        let java = FileInfo::new("api/ExecServlet.java");
+        let kt = FileInfo::new("api/Exec.kt");
+        let cmdi = |f: &FileInfo, s: &str| {
+            check(f, s, false)
+                .iter()
+                .any(|x| x.rule == "code.command-injection")
+        };
+        for s in [
+            r#"Runtime.getRuntime().exec("ping " + host);"#,
+            r#"Runtime.getRuntime().exec("ping " + host, env);"#,
+            r#"Runtime.getRuntime().exec(cmd);"#,
+            r#"Runtime.getRuntime().exec(args, argsEnv);"#,
+            r#"Runtime.getRuntime().exec(args, argsEnv, dir);"#,
+            r#"Runtime.getRuntime().exec(cmd + param);"#,
+            r#"Runtime.getRuntime().exec(new String[] { "sh", "-c", "echo " + param });"#,
+            r#"Runtime.getRuntime().exec(new String[] { "cmd.exe", "/c", cmd }, env);"#,
+            "Runtime r = Runtime.getRuntime();\nProcess p = r.exec(args, argsEnv);",
+            r#"new ProcessBuilder("sh", "-c", "echo " + param).start();"#,
+            r#"new ProcessBuilder("bash", "-c", cmd).start();"#,
+            r#"new ProcessBuilder("/bin/sh", "-c", cmd).start();"#,
+            r#"new ProcessBuilder("cmd.exe", "/c", "echo " + param).start();"#,
+            r#"new ProcessBuilder("cmd", "/C", cmd).start();"#,
+            r#"new ProcessBuilder(Arrays.asList("sh", "-c", cmd)).start();"#,
+            r#"new ProcessBuilder(List.of("/bin/bash", "-c", cmd)).start();"#,
+            r#"pb.command("sh", "-c", "echo " + param);"#,
+            r#"pb.command(Arrays.asList("cmd.exe", "/c", cmd));"#,
+            r#"pb.command(List.of("sh", "-c", cmd));"#,
+            "argList.add(\"sh\");\nargList.add(\"-c\");\nargList.add(\"echo \" + param);",
+            "argList.add(\"cmd.exe\");\nargList.add(\"/c\");",
+        ] {
+            assert!(cmdi(&java, s), "expected code.command-injection for: {s}");
+        }
+        for s in [
+            r#"ProcessBuilder("sh", "-c", cmd).start()"#,
+            r#"ProcessBuilder(listOf("/bin/sh", "-c", cmd)).start()"#,
+            "argList.add(\"sh\")\nargList.add(\"-c\")",
+        ] {
+            assert!(
+                cmdi(&kt, s),
+                "expected Kotlin code.command-injection for: {s}"
+            );
+        }
+        for s in [
+            r#"Runtime.getRuntime().exec("git status");"#,
+            r#"Runtime.getRuntime().exec("git status", env);"#,
+            r#"Runtime.getRuntime().exec(new String[] { "git", "status" });"#,
+            "Runtime r = Runtime.getRuntime();\nProcess p = r.exec(\"git status\");",
+            "Runtime r = Runtime.getRuntime();\nlong mem = r.freeMemory();",
+            r#"new ProcessBuilder("git", "status").start();"#,
+            r#"new ProcessBuilder("sh", "deploy.sh").start();"#,
+            r#"new ProcessBuilder(Arrays.asList("git", "log", "--oneline")).start();"#,
+            r#"pb.command("ls", "-la");"#,
+            r#"pb.command("sh", "deploy.sh");"#,
+            "ok.add(\"git\");\nok.add(\"status\");",
+            "ok.add(\"sh\");\nok.add(\"deploy.sh\");",
+        ] {
+            assert!(
+                !cmdi(&java, s),
+                "unexpected code.command-injection for: {s}"
+            );
         }
     }
 }
