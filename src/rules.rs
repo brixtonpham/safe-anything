@@ -1315,6 +1315,11 @@ pub fn check(file: &FileInfo, src: &str, include_tests: bool) -> Vec<Finding> {
             {
                 continue;
             }
+            if c.rule.id == "code.command-injection"
+                && !code::keep_jvm_command_injection(file, src, at, m.as_str())
+            {
+                continue;
+            }
             if text.suppressed(line, c.rule.id) {
                 continue;
             }

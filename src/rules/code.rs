@@ -418,9 +418,9 @@ pub static RULES: &[Rule] = &[
         High,
         jvm,
         concat!(
-            r#"Runtime\.getRuntime\(\)(?:\s*;[\s\S]{0,160}?\b[a-z_]\w*)?\.exec\(\s*(?:"(?:[^"\\]|\\.)*"\s*\+|[a-z_]\w*\s*[,)+]|new\s+String\s*\[\s*\]\s*\{\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)")"#,
-            r#"|(?:(?:\bnew\s+)?ProcessBuilder|\.command)\s*\(\s*(?:(?:(?:java\.util\.)?Arrays\.asList|(?:java\.util\.)?List\.of|listOf)\s*\(\s*)?"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)""#,
-            r#"|\b[a-z_]\w*\.add\s*\(\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*\)\s*;?\s*[a-z_]\w*\.add\s*\(\s*"(?:-c|/c|/C)"\s*\)"#,
+            r#"(?:Runtime\.getRuntime\(\)|\b[a-z_]\w*)\.exec\(\s*(?:"(?:[^"\\]|\\.)*"\s*\+|[a-z_]\w*\s*[,)+]|new\s+String\s*\[\s*\]\s*\{\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)")"#,
+            r#"|(?:(?:\bnew\s+)?ProcessBuilder|\.command)\s*\(\s*(?:(?:(?:java\.util\.)?Arrays\.asList|(?:java\.util\.)?List\.of|listOf)\s*\(\s*|new\s+String\s*\[\s*\]\s*\{\s*)?"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)""#,
+            r#"|\b[a-z_]\w*\.add\s*\(\s*"(?:-c|/c|/C)"\s*\)"#,
         ),
         None,
         CMD_MSG,
@@ -998,6 +998,265 @@ pub static RULES: &[Rule] = &[
         "Create users with passwords passed in at deploy time, not stored in migrations."
     ),
 ];
+
+const JVM_SHELLS: &[&str] = &["sh", "bash", "/bin/sh", "/bin/bash", "cmd", "cmd.exe"];
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn preceded_by_non_this_dot(src: &str, at: usize) -> bool {
+    let before = src[..at].trim_end();
+    let Some(before_dot) = before.strip_suffix('.') else {
+        return false;
+    };
+    let before_dot = before_dot.trim_end();
+    if let Some(stem) = before_dot.strip_suffix("this") {
+        stem.as_bytes().last().is_some_and(|&b| is_ident_byte(b))
+    } else {
+        true
+    }
+}
+
+/// Returns the slice of `prefix` in scopes still open at the end of `prefix`, with comments
+/// replaced by spaces and closed sibling `{ ... }` blocks removed.
+fn visible_enclosing_code(prefix: &str) -> String {
+    let bytes = prefix.as_bytes();
+    let mut out = String::with_capacity(prefix.len());
+    let mut brace_stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    let mut seg_start = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                out.push_str(&prefix[seg_start..i]);
+                out.push(' ');
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                seg_start = i;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                out.push_str(&prefix[seg_start..i]);
+                out.push(' ');
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                seg_start = i;
+            }
+            b'"' => {
+                if bytes.get(i..i + 3) == Some(b"\"\"\"") {
+                    i += 3;
+                    while i < bytes.len() {
+                        if bytes.get(i..i + 3) == Some(b"\"\"\"") {
+                            i += 3;
+                            break;
+                        }
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
+                            i += 2;
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
+                        i += 2;
+                    } else if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'{' => {
+                out.push_str(&prefix[seg_start..i]);
+                brace_stack.push(out.len());
+                out.push('{');
+                i += 1;
+                seg_start = i;
+            }
+            b'}' => {
+                out.push_str(&prefix[seg_start..i]);
+                if let Some(open_pos) = brace_stack.pop() {
+                    out.truncate(open_pos);
+                }
+                out.push(' ');
+                i += 1;
+                seg_start = i;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    out.push_str(&prefix[seg_start..]);
+    out
+}
+
+fn is_local_runtime(visible: &str, receiver: &str) -> bool {
+    let bytes = visible.as_bytes();
+    let mut bound = false;
+    for (idx, _) in visible.match_indices(receiver) {
+        if idx > 0 && is_ident_byte(bytes[idx - 1]) {
+            continue;
+        }
+        let end = idx + receiver.len();
+        if end < bytes.len() && is_ident_byte(bytes[end]) {
+            continue;
+        }
+        if preceded_by_non_this_dot(visible, idx) {
+            continue;
+        }
+        let mut rest = visible[end..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let Some(eq_pos) = after_colon.find(['=', ';', '\n']) else {
+                continue;
+            };
+            if after_colon.as_bytes()[eq_pos] != b'=' {
+                continue;
+            }
+            rest = &after_colon[eq_pos..];
+        }
+        let Some(after_eq) = rest.strip_prefix('=') else {
+            continue;
+        };
+        if after_eq.starts_with('=') {
+            continue;
+        }
+        let rhs = after_eq.trim_start();
+        let rhs_after_pkg = rhs.strip_prefix("java.lang.").unwrap_or(rhs);
+        bound = if let Some(after_get) = rhs_after_pkg.strip_prefix("Runtime.getRuntime") {
+            let after_get = after_get.trim_start();
+            after_get.starts_with('(')
+                || after_get
+                    .as_bytes()
+                    .first()
+                    .is_none_or(|&b| !is_ident_byte(b))
+        } else {
+            false
+        };
+    }
+    bound
+}
+
+fn has_shell_list_add(visible: &str, list: &str) -> bool {
+    let bytes = visible.as_bytes();
+    let mut has_shell = false;
+    for (idx, _) in visible.match_indices(list) {
+        if idx > 0 && is_ident_byte(bytes[idx - 1]) {
+            continue;
+        }
+        let end = idx + list.len();
+        if end < bytes.len() && is_ident_byte(bytes[end]) {
+            continue;
+        }
+        if preceded_by_non_this_dot(visible, idx) {
+            continue;
+        }
+        let rest = visible[end..].trim_start();
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            let after_dot = after_dot.trim_start();
+            if let Some(after_add) = after_dot.strip_prefix("add")
+                && after_add
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|&b| !is_ident_byte(b))
+                && let Some(after_paren) = after_add.trim_start().strip_prefix('(')
+                && let Some(after_quote) = after_paren.trim_start().strip_prefix('"')
+                && let Some((lit, after_lit)) = after_quote.split_once('"')
+                && JVM_SHELLS.contains(&lit)
+                && after_lit.trim_start().starts_with(')')
+            {
+                has_shell = true;
+            } else if let Some(after_clear) = after_dot.strip_prefix("clear")
+                && after_clear
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|&b| !is_ident_byte(b))
+                && after_clear.trim_start().starts_with('(')
+            {
+                has_shell = false;
+            }
+            continue;
+        }
+        let mut assign_rest = rest;
+        if let Some(after_colon) = assign_rest.strip_prefix(':')
+            && let Some(eq_pos) = after_colon.find(['=', ';', '\n'])
+            && after_colon.as_bytes()[eq_pos] == b'='
+        {
+            assign_rest = &after_colon[eq_pos..];
+        }
+        if let Some(after_eq) = assign_rest.strip_prefix('=')
+            && !after_eq.starts_with('=')
+        {
+            has_shell = false;
+        }
+    }
+    has_shell
+}
+
+/// Verifies receiver-bound JVM `code.command-injection` matches (`r.exec(...)` and
+/// `args.add("-c")`) against the enclosing scope so findings anchor at the sink line without
+/// cross-variable or cross-method false positives.
+pub(crate) fn keep_jvm_command_injection(
+    file: &FileInfo,
+    src: &str,
+    at: usize,
+    matched: &str,
+) -> bool {
+    if !jvm(file) {
+        return true;
+    }
+    if matched.starts_with("Runtime.getRuntime().exec(")
+        || matched.starts_with("new ")
+        || matched.starts_with("ProcessBuilder")
+        || matched.starts_with(".command")
+    {
+        return true;
+    }
+    if let Some((receiver, _)) = matched.split_once(".exec(") {
+        if preceded_by_non_this_dot(src, at) {
+            return false;
+        }
+        let prefix = &src[..at];
+        if !prefix.contains("Runtime.getRuntime") {
+            return false;
+        }
+        return is_local_runtime(&visible_enclosing_code(prefix), receiver);
+    }
+    if let Some((list, _)) = matched.split_once(".add") {
+        if preceded_by_non_this_dot(src, at) {
+            return false;
+        }
+        let prefix = &src[..at];
+        if !prefix.contains(list) {
+            return false;
+        }
+        return has_shell_list_add(&visible_enclosing_code(prefix), list);
+    }
+    true
+}
 
 #[cfg(test)]
 mod tests {
@@ -1583,11 +1842,15 @@ mod tests {
             r#"new ProcessBuilder("cmd", "/C", cmd).start();"#,
             r#"new ProcessBuilder(Arrays.asList("sh", "-c", cmd)).start();"#,
             r#"new ProcessBuilder(List.of("/bin/bash", "-c", cmd)).start();"#,
+            r#"new ProcessBuilder(new String[] { "sh", "-c", cmd }).start();"#,
+            r#"new ProcessBuilder(new String[] { "cmd.exe", "/c", cmd }).start();"#,
             r#"pb.command("sh", "-c", "echo " + param);"#,
             r#"pb.command(Arrays.asList("cmd.exe", "/c", cmd));"#,
             r#"pb.command(List.of("sh", "-c", cmd));"#,
+            r#"pb.command(new String[] { "sh", "-c", cmd });"#,
             "argList.add(\"sh\");\nargList.add(\"-c\");\nargList.add(\"echo \" + param);",
             "argList.add(\"cmd.exe\");\nargList.add(\"/c\");",
+            "args.add(\"sh\");\nlogger.info(\"running command\");\nargs.add(\"-c\");\nargs.add(cmd);",
         ] {
             assert!(cmdi(&java, s), "expected code.command-injection for: {s}");
         }
@@ -1595,6 +1858,7 @@ mod tests {
             r#"ProcessBuilder("sh", "-c", cmd).start()"#,
             r#"ProcessBuilder(listOf("/bin/sh", "-c", cmd)).start()"#,
             "argList.add(\"sh\")\nargList.add(\"-c\")",
+            "val r: Runtime = Runtime.getRuntime()\nr.exec(cmd)",
         ] {
             assert!(
                 cmdi(&kt, s),
@@ -1607,18 +1871,73 @@ mod tests {
             r#"Runtime.getRuntime().exec(new String[] { "git", "status" });"#,
             "Runtime r = Runtime.getRuntime();\nProcess p = r.exec(\"git status\");",
             "Runtime r = Runtime.getRuntime();\nlong mem = r.freeMemory();",
+            "Runtime rt = Runtime.getRuntime();\ndb.exec(query);",
+            "Runtime r = Runtime.getRuntime();\nr = other;\nr.exec(query);",
+            "// Runtime r = Runtime.getRuntime();\nr.exec(query);",
             r#"new ProcessBuilder("git", "status").start();"#,
             r#"new ProcessBuilder("sh", "deploy.sh").start();"#,
             r#"new ProcessBuilder(Arrays.asList("git", "log", "--oneline")).start();"#,
+            r#"new ProcessBuilder(new String[] { "git", "status" }).start();"#,
             r#"pb.command("ls", "-la");"#,
             r#"pb.command("sh", "deploy.sh");"#,
+            r#"pb.command(new String[] { "git", "status" });"#,
             "ok.add(\"git\");\nok.add(\"status\");",
             "ok.add(\"sh\");\nok.add(\"deploy.sh\");",
+            "a.add(\"sh\");\nb.add(\"-c\");",
+            "flags.add(\"-c\");",
+            "args.add(\"sh\");\nargs.clear();\nargs.add(\"grep\");\nargs.add(\"-c\");",
         ] {
             assert!(
                 !cmdi(&java, s),
                 "unexpected code.command-injection for: {s}"
             );
         }
+
+        let cmdi_lines = |s: &str| -> Vec<usize> {
+            check(&java, s, false)
+                .into_iter()
+                .filter(|x| x.rule == "code.command-injection")
+                .map(|x| x.line)
+                .collect()
+        };
+
+        // Multiple calls on one local Runtime each report at their own exec line.
+        assert_eq!(
+            cmdi_lines("Runtime r = Runtime.getRuntime();\nr.exec(first);\nr.exec(second);"),
+            vec![2, 3]
+        );
+
+        // Ignore marker applies at the exec call line, not at the declaration line.
+        assert_eq!(
+            cmdi_lines(
+                "Runtime r = Runtime.getRuntime();\nint x = 1;\nr.exec(cmd); // safe-anything:ignore"
+            ),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            cmdi_lines(
+                "Runtime r = Runtime.getRuntime(); // safe-anything:ignore\nint x = 1;\nr.exec(cmd);"
+            ),
+            vec![3]
+        );
+
+        // Local Runtime beyond 160 chars is still detected at the exec call line.
+        let filler = "int padding_variable = 1234567890;\n".repeat(8);
+        let distant = format!("Runtime r = Runtime.getRuntime();\n{filler}r.exec(cmd);");
+        assert_eq!(cmdi_lines(&distant), vec![10]);
+
+        // Sibling method scopes do not leak Runtime or shell-list bindings.
+        assert_eq!(
+            cmdi_lines(
+                "void a() {\n  Runtime r = Runtime.getRuntime();\n  r.exec(cmd);\n}\nvoid b(Db r) {\n  r.exec(query);\n}"
+            ),
+            vec![3]
+        );
+        assert_eq!(
+            cmdi_lines(
+                "void a() {\n  args.add(\"sh\");\n  args.add(\"-c\");\n}\nvoid b() {\n  args.add(\"grep\");\n  args.add(\"-c\");\n}"
+            ),
+            vec![3]
+        );
     }
 }
