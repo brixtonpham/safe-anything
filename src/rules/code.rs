@@ -36,6 +36,9 @@ fn scala(f: &FileInfo) -> bool {
 fn php(f: &FileInfo) -> bool {
     f.ext_in(&["php", "phtml", "php5"])
 }
+fn blade(f: &FileInfo) -> bool {
+    f.name.ends_with(".blade.php")
+}
 fn rb(f: &FileInfo) -> bool {
     f.ext_in(&["rb", "erb", "haml"])
 }
@@ -440,6 +443,18 @@ pub static RULES: &[Rule] = &[
         None,
         "A value is written with Html.Raw, so Razor will not encode it (XSS if it holds user input).",
         "Let Razor encode it (`@Model.Value`), or sanitize the HTML with an allow-list sanitizer first."
+    ),
+    // Laravel Blade (`.blade.php`): `{{ }}` escapes, `{!! !!}` prints raw. Wrapping the value in
+    // `e()`, `htmlspecialchars()` or `nl2br(e())`, or printing a quoted literal, stays quiet; so does
+    // `@{!! ... !!}`, which Blade shows as text.
+    rule!(
+        "code.xss-raw-html",
+        Medium,
+        blade,
+        r"(?m)(?:^|[^@])\{!![^\n]*?(?:!!\}|$)",
+        Some(r#"^.?\{!!\s*(?:(?:e|htmlspecialchars)\(|nl2br\(\s*e\(|(?:'[^']*'|"[^"]*")\s*!!\})"#),
+        "A value is printed with {!! !!}, so Blade will not escape it (XSS if it holds user input).",
+        "Print it with {{ }} so Blade escapes it, or sanitize the HTML with an allow-list sanitizer first."
     ),
     rule!(
         "code.eval",
@@ -1143,6 +1158,18 @@ pub static RULES: &[Rule] = &[
         "A weak cipher or ECB mode is used; ECB leaks patterns and DES/RC4 are broken.",
         "Use AES-GCM (crypto/cipher.NewGCM) or golang.org/x/crypto/chacha20poly1305."
     ),
+    // Rust: RustCrypto's `des` and `rc4` constructors (`Des::new_from_slice`, `TdesEde3::new`,
+    // `TdesEee2::new`, `Rc4::<U16>::new`) and the ECB mode types (`ecb::Encryptor`, `ecb::Decryptor`,
+    // and `Ecb<..>` from `block-modes`). `Aes256Gcm::new` and `cbc::Encryptor` stay quiet.
+    rule!(
+        "code.weak-cipher",
+        Medium,
+        rust,
+        r"\b(?:Des|Tdes(?:Ede|Eee)[23]|Rc4)\s*(?:::\s*<[^>\n]*>\s*)?::\s*(?:new|new_from_slice)\b|\becb\s*::\s*(?:Encryptor|Decryptor|Ecb)\b|\bEcb\s*<",
+        None,
+        "A weak cipher or ECB mode is used; ECB leaks patterns and DES/RC4 are broken.",
+        "Use AES-GCM (aes-gcm crate) or ChaCha20-Poly1305 with a random nonce."
+    ),
     // C#: DES, triple DES and RC2 from System.Security.Cryptography (the `Create()` factories and
     // the older `CryptoServiceProvider` classes), and ECB mode set on any symmetric algorithm.
     rule!(
@@ -1548,7 +1575,7 @@ pub static RULES: &[Rule] = &[
         py,
         r"\byaml\.load\s*\(|\byaml\.load_all\s*\(",
         Some(
-            r"Loader\s*=\s*(?:yaml\.)?C?SafeLoader|^[\w.]+\s*\(\s*(?:[^,()]|\([^()]*\))*,\s*(?:yaml\.)?C?SafeLoader\b"
+            r"Loader\s*=\s*(?:yaml\.)?C?(?:Safe|Base)Loader|^[\w.]+\s*\(\s*(?:[^,()]|\([^()]*\))*,\s*(?:yaml\.)?C?(?:Safe|Base)Loader\b"
         ),
         DESER_MSG,
         DESER_FIX
@@ -1910,6 +1937,14 @@ pub(crate) fn rails_redirect_own_host_only(src: &str, matched: &str, end: usize)
         code.push(c);
     }
     RAILS_OWN_HOST_ONLY.is_match(&code)
+}
+
+/// Whether `at` is inside a Blade `{{-- ... --}}` comment.
+pub(crate) fn inside_blade_comment(src: &str, at: usize) -> bool {
+    let before = &src[..at];
+    before
+        .rfind("{{--")
+        .is_some_and(|open| !before[open..].contains("--}}"))
 }
 
 /// Whether the ERB `<%==` tag at `at` in `src` is only text inside an ERB comment, `<%# ... %>`:
