@@ -553,7 +553,7 @@ pub static RULES: &[Rule] = &[
         "code.command-injection",
         High,
         go,
-        r#"exec\.Command(?:Context)?\((?:\s*\w+\s*,)?\s*"(?:sh|bash|/bin/sh|/bin/bash|cmd|cmd\.exe)"\s*,\s*"(?:-c|/c|/C)""#,
+        r#"exec\.(?:Command\(\s*|CommandContext\(\s*(?:[^,();"'\n]|\((?:[^();\n]|\([^();\n]*\))*\))+\s*,\s*)"(?:sh|bash|zsh|dash|/bin/sh|/bin/bash|/bin/zsh|/bin/dash|cmd|cmd\.exe|powershell(?:\.exe)?|pwsh(?:\.exe)?)"\s*,\s*"(?:-c|/c|/C|-Command|-command)""#,
         None,
         CMD_MSG,
         CMD_FIX

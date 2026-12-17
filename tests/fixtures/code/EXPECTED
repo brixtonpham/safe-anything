@@ -468,6 +468,10 @@ api/users_controller.rb:14 code.eval
 api/users_controller.rb:15 code.jwt-none
 api/users_controller.rb:16 code.unsafe-deserialization
 api/handler.go:27 code.tls-verify-off
+api/handler.go:28 code.command-injection
+api/handler.go:29 code.command-injection
+api/handler.go:30 code.command-injection
+api/handler.go:31 code.command-injection
 api/random_tokens.php:2 code.insecure-random
 api/random_tokens.php:3 code.insecure-random
 api/random_tokens.php:4 code.insecure-random
